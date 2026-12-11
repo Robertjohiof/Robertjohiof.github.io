@@ -9,6 +9,22 @@
   const { PROFILE, PROJECTS, TIMELINE, SKILLS } = window;
   // A canvas never gets a bigger backing store than 4K, whatever the screen size
   const canvasScale = (w, h) => Math.min(devicePixelRatio || 1, 2, Math.sqrt(8.3e6 / (w * h)));
+
+  /* ---------- Effect level ---------- */
+  // Some computers draw pages without the graphics card (older laptops, or a browser with hardware acceleration off),
+  // and then a 4K screen gets far too much work. The hero measures how often the browser manages to draw; when it falls
+  // well below 60 fps the effects step down from "full" to "lite" (lighter drawing, no trail) and then "static" (nothing moves).
+  // ?fx=lite or ?fx=static forces a level, for testing.
+  const FX = ['full', 'lite', 'static'];
+  let fxLevel = Math.max(0, FX.indexOf(new URLSearchParams(location.search).get('fx')));
+  const fxListeners = [];
+  const fx = () => FX[fxLevel];
+  const lowerFx = () => {
+    if (fxLevel >= FX.length - 1) return;
+    root.dataset.fx = FX[++fxLevel];
+    fxListeners.forEach(f => f(fx()));
+  };
+  root.dataset.fx = fx();
   const debounce = (fn, ms = 150) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
   // Runs fn on an animation frame at most ~60 times a second with the latest arguments, so high refresh rate monitors don't multiply the work
   const at60 = fn => {
@@ -86,7 +102,7 @@
       const t = performance.now(), head = pts.at(-1);
       if (head && t - head.t < 8) { head.x = e.clientX; head.y = e.clientY; }
       else pts.push({ x: e.clientX, y: e.clientY, t });
-      if (!trailOn) { trailOn = true; trail.hidden = false; requestAnimationFrame(drawTrail); }
+      if (!trailOn && fxLevel === 0) { trailOn = true; trail.hidden = false; requestAnimationFrame(drawTrail); }
     }, { passive: true });
     addEventListener('resize', debounce(sizeTrail));
     sizeTrail(); trailColors();
@@ -119,7 +135,9 @@
     const canvas = $('.hero-canvas'), ctx = canvas.getContext('2d');
     const section = $('.hero');
     let w, h, dpr, dots = [], colors = {}, running = false, visible = true, paused = false, last = 0, t0 = performance.now();
-    const FRAME = 1000 / 60;
+    let FRAME = 1000 / 60;
+    // Frame timing for the effect level: gaps between animation frames since the last check
+    let prevTick = 0, gaps = [], checkFrom = 0;
     const ghost = { x: 0, y: 0 };
     const refreshColors = () => {
       const cs = getComputedStyle(root);
@@ -127,14 +145,25 @@
     };
     const resize = () => {
       w = section.clientWidth; h = section.clientHeight;
-      dpr = canvasScale(w, h);
+      dpr = fxLevel ? 1 : canvasScale(w, h);
       canvas.width = w * dpr; canvas.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       // Never more than about 3000 dots: spread them out on big screens instead of adding more
       const gap = Math.max(w < 700 ? 24 : 30, Math.sqrt(w * h / 3000));
       dots = [];
       for (let y = gap / 2; y < h; y += gap) for (let x = gap / 2; x < w; x += gap) dots.push({ x, y, ox: 0, oy: 0, glow: 0 });
     };
+    // Steps the effects down when most frames take longer than 25 ms (under 40 fps). The median ignores single
+    // hitches such as images decoding, and the first 2 s after starting are skipped because loading is always busy.
+    const checkSpeed = now => {
+      if (prevTick && now > checkFrom) gaps.push(now - prevTick);
+      prevTick = now;
+      if (gaps.length < 30 || now - checkFrom < 1500) return;
+      const median = gaps.sort((a, b) => a - b)[gaps.length >> 1];
+      gaps = []; checkFrom = now;
+      if (median > 25) lowerFx();
+    };
     const draw = now => {
+      if (running) checkSpeed(now);
       // A background effect doesn't need more than 60 fps, even on a 240 Hz monitor
       if (running && now - last < FRAME - 1) { requestAnimationFrame(draw); return; }
       last = now - (now - last) % FRAME;
@@ -171,14 +200,25 @@
       ctx.globalAlpha = 1;
       if (running) requestAnimationFrame(draw);
     };
-    const start = () => { if (!running && visible && !paused && !document.hidden) { running = true; requestAnimationFrame(draw); } };
+    const start = () => {
+      if (running || !visible || paused || document.hidden || fx() === 'static') return;
+      running = true; prevTick = 0; gaps = []; checkFrom = performance.now() + 2000;
+      requestAnimationFrame(draw);
+    };
     const stop = () => { running = false; };
+    fxListeners.push(level => {
+      FRAME = 1000 / 30;
+      resize();
+      // Static: draw the field once, so the page looks the same but nothing moves
+      if (level === 'static') { stop(); requestAnimationFrame(() => draw(performance.now())); }
+    });
     addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.last = performance.now(); }, { passive: true });
     addEventListener('resize', debounce(() => { resize(); if (reduceMotion) draw(performance.now()); }));
     new IntersectionObserver(([e]) => { visible = e.isIntersecting; visible ? start() : stop(); }).observe(section);
     document.addEventListener('visibilitychange', () => document.hidden ? stop() : start());
     refreshColors(); resize();
-    if (reduceMotion) draw(performance.now()); else start();
+    if (fxLevel) FRAME = 1000 / 30;
+    if (reduceMotion || fx() === 'static') draw(performance.now()); else start();
     return { refreshColors, pause: on => { paused = on; on ? stop() : reduceMotion || start(); } };
   })();
 
@@ -254,7 +294,7 @@
   });
   grid.addEventListener('pointermove', e => {
     const c = e.target.closest('.project');
-    if (c) moveSpotlight(c, e.clientX, e.clientY);
+    if (c && fx() !== 'static') moveSpotlight(c, e.clientX, e.clientY);
   }, { passive: true });
   // Scroll the screenshot inside the browser frame exactly to its bottom on hover
   const setScroll = img => {

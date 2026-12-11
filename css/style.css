@@ -369,6 +369,10 @@ html:not(.js) .rotator span:first-child { opacity: 1; transform: none; filter: n
 
 /* Endless animations are paused while off screen or behind an open project */
 .paused, .paused * { animation-play-state: paused !important; }
+/* Lighter effects when the browser can't keep up (set on <html> by main.js): no glowing card border, and in "static" nothing moves */
+[data-fx="lite"] .project::after, [data-fx="static"] .project::after, [data-fx="static"] .project::before { display: none; }
+[data-fx="lite"] .project:hover, [data-fx="static"] .project:hover { box-shadow: none; }
+[data-fx="static"] .marquee-track, [data-fx="static"] .pulse::after, [data-fx="static"] .scroll-hint span { animation: none; }
 
 /* ---------- Responsive ---------- */
 /* Big monitors: scale the content up in steps so it fills the screen instead of looking tiny in the middle */
